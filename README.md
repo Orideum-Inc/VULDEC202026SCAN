@@ -1,3 +1,5 @@
+![VULDEC202026SCAN](assets/social-preview.png)
+
 # Dec 2026 vulnerability checkers
 
 Read-only checks for three actively exploited CVEs. Neither script changes the systems it checks.
