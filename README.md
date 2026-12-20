@@ -12,9 +12,11 @@ Read-only checks for three actively exploited CVEs. Neither script changes the s
 
 Both IIS fixes are needed. The Dec 8 .NET update does not fix CVE-2026-105519.
 
+**Download:** [VULDEC202026SCAN.zip](https://github.com/Orideum-Inc/VULDEC202026SCAN/releases/latest/download/VULDEC202026SCAN.zip) (latest release)
+
 ## Quick start on Windows
 
-1. Click **Code > Download ZIP**, then extract it to a local folder such as `C:\VulCheck`. Don't run it from a mapped network drive: elevated sessions often can't see mapped drives.
+1. Download [VULDEC202026SCAN.zip](https://github.com/Orideum-Inc/VULDEC202026SCAN/releases/latest/download/VULDEC202026SCAN.zip), then extract it to a local folder such as `C:\VulCheck`. Don't run it from a mapped network drive: elevated sessions often can't see mapped drives.
 2. On each IIS server, double-click **`Run-IIS-Check.cmd`**. It asks for administrator rights, runs the check, and writes reports to the `reports` folder next to it.
 3. For Barracuda ESG, open a command prompt in the folder and run `Run-Barracuda-Check.cmd esg1.example.com`. See below for options.
 
