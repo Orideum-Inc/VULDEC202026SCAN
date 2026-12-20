@@ -8,13 +8,29 @@ Read-only checks for three actively exploited CVEs. Neither script changes the s
 |---|---|---|---|
 | CVE-2026-142748 (NemesIIS) | ASP.NET on .NET Framework 3.5/4.x via IIS | `Check-IIS-Dec2026.ps1` | Dec 8 2026 .NET Framework update + reboot |
 | CVE-2026-105519 | IIS (Forms auth + config access rules) | `Check-IIS-Dec2026.ps1` | Dec 10 2026 out-of-band Windows update + reboot |
-| CVE-2026-151754 | Barracuda Email Security Gateway | `check-barracuda-esg-cve-2026-151754.sh` | BNSF-40690 (9.2–9.4.x); 9.1.x and older: upgrade to 9.4.0.033 |
+| CVE-2026-151754 | Barracuda Email Security Gateway | `Check-BarracudaESG-CVE-2026-151754.ps1` (Windows) or `check-barracuda-esg-cve-2026-151754.sh` (Linux/macOS) | BNSF-40690 (9.2–9.4.x); 9.1.x and older: upgrade to 9.4.0.033 |
 
 Both IIS fixes are needed. The Dec 8 .NET update does not fix CVE-2026-105519.
 
+## Quick start on Windows
+
+1. Click **Code > Download ZIP**, then extract it to a local folder such as `C:\VulCheck`. Don't run it from a mapped network drive: elevated sessions often can't see mapped drives.
+2. On each IIS server, double-click **`Run-IIS-Check.cmd`**. It asks for administrator rights, runs the check, and writes reports to the `reports` folder next to it.
+3. For Barracuda ESG, open a command prompt in the folder and run `Run-Barracuda-Check.cmd esg1.example.com`. See below for options.
+
+Requirements: Windows Server 2012 or later, or Windows 10/11. Windows PowerShell 3.0, 4.0 or 5.1, or PowerShell 7. Nothing to install.
+
+If Windows blocks the scripts because they came from the internet, unblock them once from PowerShell:
+
+```powershell
+Get-ChildItem C:\VulCheck -Recurse | Unblock-File
+```
+
+The launchers pass `-ExecutionPolicy Bypass` for that run only. If Group Policy enforces `AllSigned`, it overrides this, and you'll need to sign the scripts or run them from a machine where policy allows unsigned scripts.
+
 ## IIS / Windows: `Check-IIS-Dec2026.ps1`
 
-Run it on each Windows server from an elevated PowerShell prompt:
+Run it on each Windows server, either with `Run-IIS-Check.cmd` or from an elevated PowerShell prompt:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Check-IIS-Dec2026.ps1            # 30-day lookback
@@ -38,13 +54,24 @@ $s = Get-Content servers.txt
 Invoke-Command -ComputerName $s -FilePath .\Check-IIS-Dec2026.ps1 -ArgumentList 30,'C:\Windows\Temp'
 ```
 
-## Barracuda ESG: `check-barracuda-esg-cve-2026-151754.sh`
+## Barracuda ESG: `Check-BarracudaESG-CVE-2026-151754.ps1` / `.sh`
 
 Barracuda, Censys and Mandiant publish no way to read ESG firmware or patch state over the network. The script does not guess. It does three things:
 
 - Probes SMTP (25/465/587) and the web UI (80/443/8000/8443). Run it from **outside** your network: a reachable Barracuda web interface is the exploited surface and is reported as exposed.
-- Gives a verdict from the firmware version and patch state you read in the admin UI (`--version`, `--patch yes|no`).
-- Searches firewall, proxy and syslog exports (`.gz`/`.bz2` supported) for the 6 attacker IPs Barracuda published on 2026-12-18.
+- Gives a verdict from the firmware version and patch state you read in the admin UI (`-Version`, `-Patch yes|no` on Windows; `--version`, `--patch` in bash).
+- Searches firewall, proxy and syslog exports for the 6 attacker IPs Barracuda published on 2026-12-18. Both versions read `.gz`; the bash version also reads `.bz2`.
+
+Windows (PowerShell or `Run-Barracuda-Check.cmd`, same arguments):
+
+```powershell
+.\Check-BarracudaESG-CVE-2026-151754.ps1 esg1.example.com
+.\Check-BarracudaESG-CVE-2026-151754.ps1 -Hosts esg1.example.com -Version 9.3.1.006 -Patch no
+.\Check-BarracudaESG-CVE-2026-151754.ps1 -HostFile esg-hosts.txt -Logs C:\exports\fw, C:\exports\proxy-dec.log.gz
+.\Check-BarracudaESG-CVE-2026-151754.ps1 -NoProbe -Logs C:\exports
+```
+
+Linux/macOS:
 
 ```bash
 ./check-barracuda-esg-cve-2026-151754.sh esg1.example.com

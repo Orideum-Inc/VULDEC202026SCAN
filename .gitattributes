@@ -1,0 +1,7 @@
+# Windows batch files must keep CRLF everywhere (also in GitHub "Download ZIP").
+*.cmd -text
+# PowerShell runs with either; CRLF on checkout keeps Notepad on older Windows happy.
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+*.md  text
+*.png binary

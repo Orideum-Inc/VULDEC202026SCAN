@@ -39,9 +39,10 @@
     powershell -ExecutionPolicy Bypass -File .\Check-IIS-Dec2026.ps1 -Days 45 -OutDir C:\IR
 
 .NOTES
-    Run elevated. PowerShell 5.1+. Exit codes: 0 = no issue found, 1 = vulnerable/exposed,
+    Run elevated. Works on Windows PowerShell 3.0/4.0/5.1 (Server 2012 and later) and PowerShell 7. Exit codes: 0 = no issue found, 1 = vulnerable/exposed,
     2 = possible indicator of compromise found (takes precedence).
 #>
+#Requires -Version 3.0
 [CmdletBinding()]
 param(
     [int]$Days = 30,
@@ -68,6 +69,27 @@ function Get-FileVer([string]$Path) {
 }
 
 function Expand-Env([string]$s) { if ($s) { [Environment]::ExpandEnvironmentVariables($s) } else { $s } }
+
+function Get-Sha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = $null
+    try {
+        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        return ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '')
+    } catch { return $null } finally { if ($fs) { $fs.Dispose() }; $sha.Dispose() }
+}
+
+# Walk a directory tree to a maximum depth without following junctions/symlinks (C:\Users has loops).
+function Get-FilesLimited([string]$Path, [int]$MaxDepth, [string[]]$Extensions, [int]$Depth = 0) {
+    $items = @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)
+    foreach ($i in $items) {
+        if ($i.PSIsContainer) {
+            if ($Depth -lt $MaxDepth -and -not ($i.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                Get-FilesLimited -Path $i.FullName -MaxDepth $MaxDepth -Extensions $Extensions -Depth ($Depth + 1)
+            }
+        } elseif (-not $Extensions -or ($Extensions -contains $i.Extension.ToLower())) { $i }
+    }
+}
 
 # ---------------------------------------------------------------------------------------------
 # Reference data
@@ -105,7 +127,7 @@ $IocTasks    = @('WinDefUpd','WinDefUpdBoot')
 
 # IIS request-log patterns (case-insensitive). Legitimate cookieless sessions use (S( (A( (F(;
 # (X( is not a normal ASP.NET cookieless token.
-$LogRegex = [regex]::new('\(x\(|/\.\.\?|%2e%2e|%5c%2e%2e|\\\.\.\\|%e2%80%9d|%e2%80%a8|/\.{3,}(/|\?|\s)|winsxs|autohunt|artex-|iispost\.php|' +
+$LogRegex = New-Object System.Text.RegularExpressions.Regex('\(x\(|/\.\.\?|%2e%2e|%5c%2e%2e|\\\.\.\\|%e2%80%9d|%e2%80%a8|/\.{3,}(/|\?|\s)|winsxs|autohunt|artex-|iispost\.php|' +
                          (($IocIPs | ForEach-Object { [regex]::Escape($_) }) -join '|'),
                          [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, Compiled')
 
@@ -173,19 +195,19 @@ if ($ndp) {
     $fw = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\System.Web.dll"
     if (-not (Test-Path $fw)) { $fw = "$env:windir\Microsoft.NET\Framework\v4.0.30319\System.Web.dll" }
     $swv = Get-FileVer $fw
-    if     ($rel -ge 533320) { $line = '4.8.1'; $min = if ($build -eq '26300') { [version]'4.8.10011.0' } else { [version]'4.8.9366.0' } }
-    elseif ($rel -ge 528040) { $line = '4.8';   $min = [version]'4.8.4813.0' }
-    elseif ($rel -ge 394802) { $line = '4.6.2-4.7.2'; $min = [version]'4.7.4152.0' }
-    else                     { $line = "<4.6.2 (release $rel)"; $min = $null }
+    if     ($rel -ge 533320) { $netLine = '4.8.1'; $min = if ($build -eq '26300') { [version]'4.8.10011.0' } else { [version]'4.8.9366.0' } }
+    elseif ($rel -ge 528040) { $netLine = '4.8';   $min = [version]'4.8.4813.0' }
+    elseif ($rel -ge 394802) { $netLine = '4.6.2-4.7.2'; $min = [version]'4.7.4152.0' }
+    else                     { $netLine = "<4.6.2 (release $rel)"; $min = $null }
 
     if (-not $min) {
         $netVulnerable = $true
-        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' 'VULNERABLE' ".NET $line is out of support and has no listed fix. Upgrade to 4.8/4.8.1 and apply the Dec 8 2026 update."
+        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' 'VULNERABLE' ".NET $netLine is out of support and has no listed fix. Upgrade to 4.8/4.8.1 and apply the Dec 8 2026 update."
     } elseif (($swv -and $swv -ge $min) -or $kb142.Count -gt 0) {
-        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' 'OK' ("Fixed: .NET {0}, System.Web.dll {1} (needs >= {2}){3}" -f $line, $swv, $min, $(if ($kb142) { "; installed $($kb142 -join ',')" } else { '' }))
+        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' 'OK' ("Fixed: .NET {0}, System.Web.dll {1} (needs >= {2}){3}" -f $netLine, $swv, $min, $(if ($kb142) { "; installed $($kb142 -join ',')" } else { '' }))
     } else {
         $netVulnerable = $true
-        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' $(if ($iisInstalled) {'VULNERABLE'} else {'WARN'}) ("Not fixed: .NET {0}, System.Web.dll {1} < {2}, no Dec 8 2026 .NET KB found. Install it and reboot." -f $line, $swv, $min)
+        Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' $(if ($iisInstalled) {'VULNERABLE'} else {'WARN'}) ("Not fixed: .NET {0}, System.Web.dll {1} < {2}, no Dec 8 2026 .NET KB found. Install it and reboot." -f $netLine, $swv, $min)
     }
 } else {
     Add-Finding 'Patch' 'CVE-2026-142748 (.NET 4.x)' 'INFO' '.NET Framework 4.x not detected.'
@@ -291,7 +313,7 @@ foreach ($a in $apps) {
         $n = $wc.SelectSingleNode("//*[local-name()='httpRuntime']/@targetFramework"); if ($n) { $tf = $n.Value }
         $pragmas = [bool]$wc.SelectSingleNode("//*[local-name()='compilation'][translate(@urlLinePragmas,'TRUE','true')='true']")
         $mk = $wc.SelectSingleNode("//*[local-name()='machineKey'][@validationKey or @decryptionKey]")
-        if ($mk -and ($mk.validationKey -notmatch 'AutoGenerate' -or $mk.decryptionKey -notmatch 'AutoGenerate')) { $mkey = $true }
+        if ($mk -and (($mk.validationKey -and $mk.validationKey -notmatch 'AutoGenerate') -or ($mk.decryptionKey -and $mk.decryptionKey -notmatch 'AutoGenerate'))) { $mkey = $true }
         $ck = $wc.SelectSingleNode("//*[local-name()='sessionState' or local-name()='forms']/@cookieless"); if ($ck) { $cookieless = $ck.Value }
     }
     if ($raw -match 'Switch\.System\.IO\.UseLegacyPathHandling\s*=\s*(true|false)') { $legacy = $Matches[1] }
@@ -344,11 +366,11 @@ $dropDirs = @("$env:windir\Temp", "$env:ProgramData", "$env:PUBLIC", "$env:Syste
             Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
 foreach ($d in $dropDirs) {
     $depth = if ($d -eq "$env:SystemDrive\") { 0 } else { 4 }
-    Get-ChildItem -LiteralPath $d -Recurse -Depth $depth -File -Force -Include *.exe,*.dll -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-FilesLimited -Path $d -MaxDepth $depth -Extensions @('.exe','.dll') | ForEach-Object {
         $n = $_.Name.ToLower()
         $nameHit = ($IocFileNames -contains $n) -or ($n -eq 'dllhost.exe')
         if ($nameHit -or $_.LastWriteTime -ge $Since) {
-            $h = $null; try { $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
+            $h = Get-Sha256 $_.FullName
             if ($h -and $IocHashes.ContainsKey($h)) { $iocCount++; Add-Finding 'IOC' 'Hash match' 'IOC' "$($_.FullName) = $($IocHashes[$h])" }
             elseif ($nameHit) { $iocCount++; Add-Finding 'IOC' 'Suspicious file name' 'IOC' "$($_.FullName) ($($_.LastWriteTime))" }
         }
@@ -392,24 +414,32 @@ foreach ($dom in $IocDomains) { if ($hostsFile -match [regex]::Escape($dom)) { A
 if ($isAdmin) {
     $shellRx = '\\(cmd|powershell|pwsh|certutil|whoami|hostname|ipconfig|tasklist|netstat|net1?|route|rundll32|regsvr32|mshta|bitsadmin|curl|wget)\.exe'
     $vbc = 0
-    try {
-        Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $Since } -MaxEvents 200000 -ErrorAction Stop | ForEach-Object {
-            $xml = [xml]$_.ToXml(); $d = @{}; foreach ($f in $xml.Event.EventData.Data) { $d[$f.Name] = $f.'#text' }
-            if ($d['ParentProcessName'] -match '\\w3wp\.exe$') {
-                if ($d['NewProcessName'] -match '\\vbc\.exe$') { $vbc++ }
-                elseif ($d['NewProcessName'] -match $shellRx) { $iocCount++; Add-Finding 'IOC' 'w3wp child (4688)' 'IOC' "$($_.TimeCreated) $($d['NewProcessName']) $($d['CommandLine'])" }
-            }
+    $ms = [int64]((Get-Date) - $Since).TotalMilliseconds
+    $w3 = @("$env:windir\System32\inetsrv\w3wp.exe", "$env:windir\SysWOW64\inetsrv\w3wp.exe")
+    $sources = @(
+        @{ Log = 'Security'; Id = 4688; Parent = 'ParentProcessName'; Child = 'NewProcessName'; Label = '4688' },
+        @{ Log = 'Microsoft-Windows-Sysmon/Operational'; Id = 1; Parent = 'ParentImage'; Child = 'Image'; Label = 'Sysmon' }
+    )
+    foreach ($src in $sources) {
+        $any = $null
+        try { $any = Get-WinEvent -FilterHashtable @{ LogName = $src.Log; Id = $src.Id } -MaxEvents 1 -ErrorAction Stop } catch {}
+        if (-not $any) {
+            if ($src.Label -eq '4688') { Add-Finding 'IOC' 'Security 4688' 'INFO' 'No process-creation (4688) events logged; enable "Audit Process Creation" with command line for future detection.' }
+            continue
         }
-    } catch { Add-Finding 'IOC' 'Security 4688' 'INFO' 'No process-creation (4688) events; enable "Audit Process Creation" with command line for future detection.' }
-    try {
-        Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 1; StartTime = $Since } -ErrorAction Stop | ForEach-Object {
-            $xml = [xml]$_.ToXml(); $d = @{}; foreach ($f in $xml.Event.EventData.Data) { $d[$f.Name] = $f.'#text' }
-            if ($d['ParentImage'] -match '\\w3wp\.exe$') {
-                if ($d['Image'] -match '\\vbc\.exe$') { $vbc++ }
-                elseif ($d['Image'] -match $shellRx) { $iocCount++; Add-Finding 'IOC' 'w3wp child (Sysmon)' 'IOC' "$($_.TimeCreated) $($d['Image']) $($d['CommandLine'])" }
+        $parentClause = ($w3 | ForEach-Object { "Data[@Name='$($src.Parent)']='$_'" }) -join ' or '
+        $xp = "*[System[EventID=$($src.Id) and TimeCreated[timediff(@SystemTime) <= $ms]]] and *[EventData[$parentClause]]"
+        try {
+            Get-WinEvent -LogName $src.Log -FilterXPath $xp -ErrorAction Stop | ForEach-Object {
+                $xml = [xml]$_.ToXml(); $d = @{}; foreach ($f in $xml.Event.EventData.Data) { $d[$f.Name] = $f.'#text' }
+                $child = $d[$src.Child]
+                if ($child -match '\\vbc\.exe$') { $vbc++ }
+                elseif ($child -match $shellRx) { $iocCount++; Add-Finding 'IOC' "w3wp child ($($src.Label))" 'IOC' "$($_.TimeCreated) $child $($d['CommandLine'])" }
             }
+        } catch {
+            if ($_.Exception.Message -notmatch 'No events were found') { Add-Finding 'IOC' "$($src.Label) query" 'INFO' $_.Exception.Message }
         }
-    } catch {}
+    }
     if ($vbc -gt 0) { Add-Finding 'IOC' 'w3wp -> vbc.exe' 'WARN' "$vbc vbc.exe launches from w3wp.exe since $($Since.ToString('yyyy-MM-dd')). Normal for VB.NET pages; bursts on C#-only sites match NemesIIS exploitation." }
 
     try {
@@ -423,10 +453,10 @@ if ($isAdmin) {
 }
 
 # Recently changed script files in web roots (possible web shells)
-$scriptExt = '*.aspx','*.ashx','*.asmx','*.asp','*.cshtml','*.svc','*.soap'
+$scriptExt = @('.aspx','.ashx','.asmx','.asp','.cshtml','.svc','.soap')
 $recent = @()
 foreach ($root in ($apps.PhysicalPath | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)) {
-    $recent += Get-ChildItem -LiteralPath $root -Recurse -File -Include $scriptExt -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $Since -or $_.CreationTime -ge $Since }
+    $recent += @(Get-FilesLimited -Path $root -MaxDepth 25 -Extensions $scriptExt | Where-Object { $_.LastWriteTime -ge $Since -or $_.CreationTime -ge $Since })
 }
 if ($recent) {
     Add-Finding 'IOC' 'Recently changed scripts' 'WARN' ("{0} script file(s) in web roots created/modified since {1}. Review against deployments: {2}" -f $recent.Count, $Since.ToString('yyyy-MM-dd'), (($recent | Sort-Object LastWriteTime -Descending | Select-Object -First 15 | ForEach-Object { "$($_.FullName) [$($_.LastWriteTime)]" }) -join '; '))
@@ -441,8 +471,12 @@ if (-not $SkipLogs) {
     foreach ($lf in $logFiles) {
         if ($lf.Length -gt $MaxLogMB * 1MB) { Add-Finding 'IOC' 'IIS log skipped' 'INFO' "$($lf.FullName) larger than $MaxLogMB MB"; continue }
         $ipIdx = -1
+        $reader = $null
         try {
-            foreach ($line in [System.IO.File]::ReadLines($lf.FullName)) {
+            # IIS holds the active log open for writing; FileShare.ReadWrite lets us read it anyway.
+            $fs = New-Object System.IO.FileStream($lf.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            $reader = New-Object System.IO.StreamReader($fs)
+            while ($null -ne ($line = $reader.ReadLine())) {
                 if ($line.StartsWith('#Fields:')) { $ipIdx = [array]::IndexOf(($line.Substring(9).Trim() -split ' '), 'c-ip'); continue }
                 if ($line.StartsWith('#')) { continue }
                 if ($LogRegex.IsMatch($line)) {
@@ -452,6 +486,7 @@ if (-not $SkipLogs) {
                 }
             }
         } catch { Add-Finding 'IOC' 'IIS log unreadable' 'INFO' "$($lf.FullName): $($_.Exception.Message)" }
+        finally { if ($reader) { $reader.Dispose() } }
     }
     if ($hits -gt 0) {
         $iocCount++
@@ -472,7 +507,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $base = Join-Path $OutDir "iis-dec2026-$env:COMPUTERNAME-$stamp"
 try {
     if (-not (Test-Path $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
-    $Findings | Export-Csv -NoTypeInformation -Path "$base.csv" -Encoding UTF8
+    $Findings | Export-Csv -NoTypeInformation -Path "$base.csv" -Encoding UTF8 -WarningAction SilentlyContinue
     [pscustomobject]@{
         host = $env:COMPUTERNAME; generated = (Get-Date).ToString('o'); lookbackDays = $Days
         os = "$($cv.ProductName) $build.$ubr"; findings = $Findings; logSamples = $samples
